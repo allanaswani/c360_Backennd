@@ -2436,7 +2436,10 @@ class TrinoWarehouse(WarehouseGateway):
         # an account whose customer is missing from dim_customer still counts.
         dep_seg = self._t.execute(
             f"SELECT dc.customer_segment seg, COUNT(DISTINCT e.cust_id) n, "
-            f"SUM(e.euro_book_bal + COALESCE(cm.amt, 0)) v "
+            # Overdrawn accounts count as 0, not as negative deposits: the official deposit
+            # report (daily_balance_movement.py replace_negative_with_zero) does the same.
+            # Netting them understated the book by ~1.7B (66.8B against 68.99B, 19 Nov).
+            f"SUM(GREATEST(e.euro_book_bal + COALESCE(cm.amt, 0), 0)) v "
             f"FROM delta.gold_db.eom_deposits e "
             f"LEFT JOIN delta.gold_db.dim_customer dc ON dc.customer_id = e.cust_id "
             f"{self._cash_margin_join(self.as_of_date())} "
