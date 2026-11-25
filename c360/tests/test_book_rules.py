@@ -25,7 +25,7 @@ class BookRulesTests(SimpleTestCase):
     def test_deposit_filter_keeps_null_product_and_account(self):
         sql = TrinoWarehouse._dep_book_filter('e.')
         self.assertIn('COALESCE(TRY_CAST(e.id_product AS integer), -1) NOT IN (31572,40060)', sql)
-        self.assertIn("COALESCE(TRIM(e.account_no), '') NOT IN ('4339973201'", sql)
+        self.assertIn("COALESCE(split_part(TRIM(e.account_no), '-', 1), '') NOT IN ('4339973201'", sql)
 
     def test_loan_filter_positive_gross_and_shortfalls(self):
         sql = TrinoWarehouse._loan_book_filter('e.')
@@ -35,5 +35,5 @@ class BookRulesTests(SimpleTestCase):
     def test_cash_margin_join(self):
         j = TrinoWarehouse._cash_margin_join(date(2026, 11, 2))
         self.assertIn("('9783731325', 35088368.95e0)", j)
-        self.assertIn('ON cm.acc = TRIM(e.account_no)', j)
+        self.assertIn("ON cm.acc = split_part(TRIM(e.account_no), '-', 1)", j)
         self.assertIn('ON FALSE', TrinoWarehouse._cash_margin_join(date(2020, 1, 1)))

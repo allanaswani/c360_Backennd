@@ -1425,8 +1425,10 @@ class TrinoWarehouse(WarehouseGateway):
         prods = ','.join(str(x) for x in book_rules.DEP_EXCLUDED_PRODUCTS)
         accs = ','.join(f"'{a}'" for a in book_rules.DEP_EXCLUDED_ACCOUNTS)
         # COALESCE: a NULL product or account must stay in (NOT IN on NULL drops the row).
+        # Gold account_no carries a '-0' suffix ('4339973201-0'); the ETL's list does not,
+        # so the suffix is dropped before matching. Matching the raw value excluded nothing.
         return (f" AND COALESCE(TRY_CAST({alias}id_product AS integer), -1) NOT IN ({prods}) "
-                f" AND COALESCE(TRIM({alias}account_no), '') NOT IN ({accs}) ")
+                f" AND COALESCE(split_part(TRIM({alias}account_no), '-', 1), '') NOT IN ({accs}) ")
 
     @staticmethod
     def _cash_margin_join(day: date, alias: str = 'e') -> str:
@@ -1435,7 +1437,8 @@ class TrinoWarehouse(WarehouseGateway):
         if not m:
             return f"LEFT JOIN (SELECT CAST(NULL AS varchar) acc, 0e0 amt) cm ON FALSE"
         rows = ','.join(f"('{a}', {v!r}e0)" for a, v in sorted(m.items()))
-        return f"LEFT JOIN (VALUES {rows}) AS cm(acc, amt) ON cm.acc = TRIM({alias}.account_no)"
+        # account_no is '9783906612-0' in gold; the ETL's margins are keyed without '-0'.
+        return f"LEFT JOIN (VALUES {rows}) AS cm(acc, amt) ON cm.acc = split_part(TRIM({alias}.account_no), '-', 1)"
 
     @staticmethod
     def _loan_book_filter(alias: str = '') -> str:
