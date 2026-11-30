@@ -62,3 +62,13 @@ class SwitchTests(SimpleTestCase):
         self.assertEqual(client.get('/api/customers/37565/ask/').json(), {'enabled': False})
         r = client.post('/api/customers/37565/ask/', {'question': 'hi'}, format='json').json()
         self.assertFalse(r['enabled'])
+
+
+class PromptRulesTests(SimpleTestCase):
+    """SD-9D5ECA69: the assistant must never give an eligibility or limit verdict."""
+    def test_prompt_forbids_credit_verdicts(self):
+        for phrase in ('does not make credit decisions', 'Mwanabiashara',
+                       'Whizz scores each application and sets the limit',
+                       'not an approval, a pre-qualification or a limit',
+                       'never treat it as zero'):
+            self.assertIn(phrase, assistant.SYSTEM)

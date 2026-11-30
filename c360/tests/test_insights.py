@@ -150,6 +150,16 @@ class ActivityRuleTests(SimpleTestCase):
         self.assertNotIn('T5', self.rules(prof, individual=False, segment='SMALL ENTERPRISES'))
         self.assertNotIn('T5', self.rules(prof, held={'mobile_loan'}))
 
+    def test_whizz_loan_prompt_never_reads_as_a_limit(self):
+        # SD-9D5ECA69 (2026-11-30): a branch read this prompt as C360 recommending a
+        # Mwanabiashara limit. It must say it is not a limit or eligibility check.
+        from c360 import activity
+        out = activity.opportunities(_prof(mpesa_out=(69, 325_340)), held=set(),
+                                     individual=True, segment='MASS')
+        t5 = next(o for o in out if o['rule_id'] == 'T5')
+        self.assertIn('not a limit or an eligibility check', t5['reason'])
+        self.assertIn('Whizz scores the application and sets any limit', t5['reason'])
+
     def test_cash_only_customer_to_digital(self):
         self.assertIn('T6', self.rules(_prof(cash_in=(4, 1), cash_out=(2, 1))))
         # any digital use at all means they are not "cash only"

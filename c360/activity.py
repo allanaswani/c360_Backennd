@@ -206,8 +206,9 @@ def opportunities(profile: dict[str, dict[str, float]], *, held: set[str],
     if ok['whizz'] and c['mpesa_out'] >= MPESA_OUT_MIN and 'mobile_loan' not in held:
         add('T5', 'whizz_loan', 'Whizz mobile loan', DIGITAL,
             f"Sends money to M-Pesa regularly ({c['mpesa_out']} times in {WINDOW_DAYS} days) and "
-            f"has not taken a mobile loan in the last 12 months. Whizz credit fits how they "
-            f"already move money.",
+            f"has not taken a mobile loan in the last 12 months, so they are worth inviting to "
+            f"apply on Whizz. This is not a limit or an eligibility check: Whizz scores the "
+            f"application and sets any limit, including for Mwanabiashara.",
             'Regular M-Pesa user, no recent mobile loan', 0.60,
             [f"{c['mpesa_out']} transfers to M-Pesa, {_kes(v['mpesa_out'])} in total."])
 
