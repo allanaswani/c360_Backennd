@@ -15,6 +15,8 @@ from functools import lru_cache
 from pathlib import Path
 
 import lightgbm as lgb
+import math
+
 import numpy as np
 import pandas as pd
 
@@ -24,11 +26,31 @@ from .train import manifest_path, models_dir
 
 logger = logging.getLogger(__name__)
 
-# Noun-phrase drivers that read naturally after "this customer has …".
-_NUM_PHRASE = {
-    'log_dep_bal': 'strong deposit balances', 'log_loan_bal': 'an existing loan balance',
-    'tenure_years': 'a long-standing relationship', 'segment': 'a profile typical of their segment',
-}
+def _num_phrase(col: str, value: float) -> str | None:
+    """A numeric driver said as the customer's ACTUAL value, after "this customer has".
+
+    A positive contribution only means the feature pushed the score up, not that the
+    value is high: a customer of five months was told they had "a
+    long-standing relationship" (2026-11-30). So the phrase states the value, and a
+    driver that cannot be said truthfully (no balance, under a year) is not cited."""
+    v = float(value or 0)
+    if col == 'tenure_years':
+        if v < 1:
+            return None
+        years = int(v)
+        return f"{years} year{'s' if years != 1 else ''} with us"
+    if col in ('log_dep_bal', 'log_loan_bal'):
+        bal = math.expm1(v)
+        if bal < 1:
+            return None
+        what = 'deposits' if col == 'log_dep_bal' else 'a loan balance'
+        return f'{what} of KES {bal:,.0f}'
+    if col == 'segment':
+        return 'a profile typical of their segment'
+    return None
+
+
+_NUM_COLS = ('log_dep_bal', 'log_loan_bal', 'tenure_years', 'segment')
 # Phrasing for product flags — only cited when the customer actually holds the product.
 _FLAG_HELD_PHRASE = {
     'current': 'a current account', 'savings': 'a savings account',
@@ -82,8 +104,10 @@ class PropensityModel:
         for col, val in pairs:
             if val <= 0:
                 continue
-            if col in _NUM_PHRASE:
-                drivers.append(_NUM_PHRASE[col])
+            if col in _NUM_COLS:
+                phrase = _num_phrase(col, row.get(col, 0) if col != 'segment' else 0)
+                if phrase:
+                    drivers.append(phrase)
             elif col in _FLAG_HELD_PHRASE and int(row.get(col, 0)) == 1:
                 drivers.append(_FLAG_HELD_PHRASE[col])
             if len(drivers) == 2:

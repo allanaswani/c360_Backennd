@@ -125,7 +125,10 @@ class ApiTests(TestCase):
         self.assertEqual(r.status_code, 200)
         slices = {s['domain']: s['status'] for s in r.json()['value_by_domain']['slices']}
         self.assertEqual(slices['HFCB'], 'live')
-        self.assertEqual(slices['Whizz'], 'preview')
+        # Whizz money moved is a flow, never part of the holdings donut.
+        self.assertNotIn('Whizz', slices)
+        whizz = {x['domain']: x for x in r.json()['domain_snapshots']}['Whizz']
+        self.assertEqual(whizz['status'], 'preview')
         self.assertEqual(r.json()['relationship_trend']['status'], 'preview')
 
     def test_customer_overview_empty_domain_snapshot(self):

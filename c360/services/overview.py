@@ -56,7 +56,8 @@ def build_customer_overview(gateway: WarehouseGateway, cust_id: str, period: Res
     if whizz:
         wv = whizz.get('txn_value') or 0
         wst = LIVE if data_mode() == 'live' else PREVIEW
-        slices.append({'domain': 'Whizz', 'value': wv, 'status': wst})
+        # Not a donut slice: money moved through Whizz is a flow, and adding it to
+        # balances tripled one customer's "total" over what they actually held (2026-11-30).
         snapshots.append({'domain': 'Whizz', 'tab': 'whizz', 'status': wst,
                           'label': 'Whizz value moved', 'value': wv,
                           'sub': f"{whizz.get('txn_count', 0)} transactions this period"})
@@ -80,7 +81,7 @@ def build_customer_overview(gateway: WarehouseGateway, cust_id: str, period: Res
         active = [p for p in pols if str(p.get('status', '')).lower() == 'active']
         bv = sum(p['premium'] for p in active)
         bst = LIVE if data_mode() == 'live' else PREVIEW
-        slices.append({'domain': 'Bancassurance', 'value': bv, 'status': bst})
+        # Annual premium is what they pay, not what they hold - kept off the donut.
         snapshots.append({'domain': 'Bancassurance', 'tab': 'bancassurance', 'status': bst,
                           'label': 'Annual premium in force', 'value': bv,
                           'sub': (f"{len(active)} active of {len(pols)} polic{'y' if len(pols) == 1 else 'ies'}"
@@ -112,7 +113,8 @@ def build_customer_overview(gateway: WarehouseGateway, cust_id: str, period: Res
         'relationship_value': live(rel_value, unit='KES').to_dict(),
         'value_by_domain': {
             'question': "Where does this customer's relationship value actually sit?",
-            'note': 'Non-core domains are preview. The cross-domain roll-up is not yet reconciled to a golden record.',
+            'note': ('Holdings only: bank balances and property value. Whizz money moved and '
+                     'insurance premiums are flows, shown on their own cards, not added here.'),
             'slices': slices,
         },
         'relationship_trend': {
