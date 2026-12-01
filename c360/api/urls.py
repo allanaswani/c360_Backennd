@@ -38,6 +38,7 @@ urlpatterns = [
     path('customers/<str:cust_id>/insights/', views.CustomerInsightsView.as_view(), name='customer-insights'),
     path('customers/<str:cust_id>/relationship/', views.CustomerRelationshipView.as_view(), name='customer-relationship'),
     path('customers/<str:cust_id>/ask/', views.CustomerAskView.as_view(), name='customer-ask'),
+    path('customers/<str:cust_id>/pitch-brief/', views.CustomerPitchBriefView.as_view(), name='customer-pitch-brief'),
     path('customers/<str:cust_id>/statement/', views.CustomerStatementView.as_view(), name='customer-statement'),
     # --- recommendation outcome-logging (the feedback loop) ---
     path('recommendations/feedback/', feedback_views.FeedbackView.as_view(), name='rec-feedback'),

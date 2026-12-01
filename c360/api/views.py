@@ -461,6 +461,31 @@ class CustomerAskView(APIView):
         return Response({'enabled': True, 'as_of': insights.get('as_of'), **out})
 
 
+class CustomerPitchBriefView(APIView):
+    """Pitch brief (c360/advisor.py): Claude orders this customer's recommendations,
+    says why and how to open, from the same cached recommendations the panel shows.
+    POST only - it runs when an RM asks. Same switch and scope check as Ask C360."""
+
+    def post(self, request: Request, cust_id: str):
+        from .. import advisor
+        if not advisor.enabled():
+            return Response({'enabled': False, 'error': 'The pitch brief is not switched on for this bank yet.'})
+        gateway = get_gateway()
+        scope = resolve_scope(request)
+        raw, hidden = _resolve_or_hide(gateway, scope, cust_id)
+        if hidden:
+            return hidden
+        if not customer_visible(scope, raw):
+            return Response({'error': {'status': 403, 'detail': 'Outside your book.'}},
+                            status=status.HTTP_403_FORBIDDEN)
+        recs = tabcache.get_or_build(
+            tabcache.key('recs:3', cust_id, gateway.as_of_date()),
+            lambda: recommend_for_customer(gateway, cust_id, limit=3, customer=raw).to_dict())
+        from ..services.insights import build_customer_insights
+        insights = build_customer_insights(gateway, cust_id, raw)
+        return Response({'enabled': True, **advisor.brief(raw, insights, recs)})
+
+
 class PortfolioOverviewView(APIView):
     """Level 1 — portfolio overview. Served through the precompute cache so the
     whole-book aggregation never runs live on every request (architecture §6)."""
