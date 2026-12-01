@@ -443,9 +443,10 @@ def worklist_across_customers(
         except Exception:
             holdings_map = profiles_map = None
 
-    # Model v2 scores the whole roster from one batched feature build - the same code
-    # the single-customer page uses, so the worklist and the page agree.
-    v2_map = _v2_candidates(gateway, ids, limit=limit_per_customer) if _ml_enabled() else None
+    # Model v2 is NOT run here. Building its features for a whole roster inside a web
+    # request tied up every gunicorn worker on 2026-12-01 (login itself returned 500).
+    # The worklist keeps the fast batched path until v2 scores are precomputed offline.
+    v2_map = None
 
     rows: list[dict[str, Any]] = []
     for summary in roster:
@@ -532,10 +533,21 @@ def _cid_key(cid) -> str:
         return str(cid)
 
 
+def _v2_enabled() -> bool:
+    import os
+    return os.environ.get('C360_NBP_V2', '1').strip().lower() not in ('0', 'false', 'off', 'no')
+
+
+#: Longest the customer page waits for v2 features before using v1 / the rules.
+V2_TIMEOUT_S = 12.0
+
+
 def _v2_candidates(gateway, cust_ids: list, *, limit: int) -> dict[str, list[Candidate]] | None:
-    """Model v2 picks per customer id, or None when v2 is not trained / not readable
-    (the caller then uses v1 or the rules). Features come from c360/ml/snapshot.py,
-    the same code that built the training rows."""
+    """Model v2 picks per customer id, or None when v2 is off, not trained, too slow
+    (V2_TIMEOUT_S) or failed - the caller then uses v1 or the rules. Features come from
+    c360/ml/snapshot.py, the same code that built the training rows."""
+    if not _v2_enabled():
+        return None
     try:
         from ..ml.model_v2 import load_model
         from ..ml.snapshot import features_at
@@ -552,12 +564,20 @@ def _v2_candidates(gateway, cust_ids: list, *, limit: int) -> dict[str, list[Can
             continue
     if not ints:
         return {}
+    import concurrent.futures as cf
+    import logging
+    pool = cf.ThreadPoolExecutor(max_workers=1)
+    fut = pool.submit(features_at, gateway, gateway.as_of_date(), ints)
     try:
-        rows = features_at(gateway, gateway.as_of_date(), ints)
+        rows = fut.result(timeout=V2_TIMEOUT_S)
+    except cf.TimeoutError:
+        logging.getLogger('c360').warning('model v2 features took over %ss; using fallback', V2_TIMEOUT_S)
+        return None
     except Exception:
-        import logging
         logging.getLogger('c360').warning('model v2 features failed', exc_info=True)
         return None
+    finally:
+        pool.shutdown(wait=False)
     out: dict[str, list[Candidate]] = {}
     for row in rows:
         picks = model.recommend(row, limit=limit)

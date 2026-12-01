@@ -28,9 +28,24 @@ _CHUNK = 2000
 
 
 # --------------------------------------------------------------------------- dates
+_SNAP_CACHE: dict[tuple[str, date], tuple[float, date | None]] = {}
+
+
 def snapshot_date(gateway, table: str, on_or_before: date) -> date | None:
     """The newest eom_date in ``table`` on or before the given date (searching back 40
-    days), so T can be any calendar day."""
+    days), so T can be any calendar day. Cached 30 minutes per (table, date): the
+    customer page asks the same question on every view."""
+    import time as _time
+    key = (table, on_or_before)
+    hit = _SNAP_CACHE.get(key)
+    if hit and _time.monotonic() - hit[0] < 1800:
+        return hit[1]
+    d = _snapshot_date(gateway, table, on_or_before)
+    _SNAP_CACHE[key] = (_time.monotonic(), d)
+    return d
+
+
+def _snapshot_date(gateway, table: str, on_or_before: date) -> date | None:
     lo = on_or_before - timedelta(days=40)
     rows = gateway._t.execute(
         f"SELECT max(eom_date) d FROM delta.gold_db.{table} "
