@@ -9,6 +9,8 @@ returns data + a coarse hint via method naming.
 """
 from __future__ import annotations
 
+import re
+
 import hashlib
 from datetime import date, timedelta
 from typing import Any
@@ -696,11 +698,17 @@ class MockWarehouse(WarehouseGateway):
 
     def search_insurance_clients(self, query, *, limit=50, unbanked_only=False):
         raw = (query or '').strip().lower()
+        words = [w for w in re.split(r'[^a-z0-9]+', raw) if w]
+
+        def hit(name):  # every word, any order - as the Trino search
+            n = ' '.join(re.split(r'[^a-z0-9]+', (name or '').lower()))
+            return bool(words) and all(w in n for w in words)
+
         out = [self._ins_shape(e) for e in self._INSURANCE_CLIENTS
-               if not raw or raw in e[1].lower() or raw == (e[0] or '').lower()]
+               if not raw or hit(e[1]) or raw == (e[0] or '').lower()]
         if raw:
             for name, n in self._INSURANCE_RECEIPT_ONLY:
-                if raw in name.lower():
+                if hit(name):
                     out.append(ins_reg.shape_client(
                         {'name': name}, receipts={'receipts': n},
                         name_key=_name_key(name)))

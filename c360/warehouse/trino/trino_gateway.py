@@ -3493,12 +3493,15 @@ class TrinoWarehouse(WarehouseGateway):
             return []
         norm = self._sql_name_key('receipt_client')
         reg = self._sql_name_key('name')
+        words_sql, words = self._ins_words_sql('r.receipt_client', raw)
+        if not words:
+            return []
         rows = self._t.execute(
             f"SELECT MAX(TRIM(r.receipt_client)) name, {norm} k, count(*) n "
             "FROM delta.gold_db.hfbi_receipt_data r "
-            f"WHERE LOWER(TRIM(r.receipt_client)) LIKE ? AND {norm} NOT IN "
+            f"WHERE {words_sql} AND {norm} NOT IN "
             f"(SELECT {reg} FROM delta.gold_db.hfbi_customer_data) "
-            f"GROUP BY {norm} LIMIT ?", (f'%{raw.lower()}%', int(limit)))
+            f"GROUP BY {norm} LIMIT ?", (*words, int(limit)))
         out = []
         for r in rows:
             out.append(ins_reg.shape_client(
@@ -3507,25 +3510,109 @@ class TrinoWarehouse(WarehouseGateway):
                 name_key=str(r.get('k') or '')))
         return out
 
+    #: Most words a name search is split into; more adds nothing but SQL.
+    _INS_MAX_WORDS = 6
+
+    @classmethod
+    def _ins_words_sql(cls, column: str, raw: str) -> tuple[str, list[str]]:
+        """Every word of the query must appear in the name, in any order.
+
+        A whole-string LIKE missed most of the register: 15,500 of 17,000 names have
+        three or more words, so "first last" never matched "FIRST MIDDLE LAST" -
+        tested on 20 three-word names, all 20 were missed (2026-12-01). Names are
+        compared with punctuation and repeated spaces folded to one space (229 names
+        carry a double space). A word may be the start or any part of a name word, so
+        a partial spelling still finds the client.
+        """
+        words = [w for w in _re.split(r'[^A-Za-z0-9]+', str(raw or '').upper()) if w]
+        words = words[:cls._INS_MAX_WORDS]
+        if not words:
+            return '', []
+        norm = f"REGEXP_REPLACE(UPPER(COALESCE({column}, '')), '[^A-Z0-9]+', ' ')"
+        sql = ' AND '.join([f"{norm} LIKE ?"] * len(words))
+        return f'({sql})', [f'%{w}%' for w in words]
+
+    def _ins_policy_only_clients(self, keys: list[str]) -> list[dict[str, Any]]:
+        """Policy holders whose client number is not on the register.
+
+        114 client numbers carry policies (52 of them active) but have no register row,
+        so neither the list nor the client page could reach them. The policy feed holds
+        no name or ID for them, so they are shown by client number and found by it.
+        """
+        keys = sorted({str(k).strip().upper() for k in keys if str(k or '').strip()})
+        if not keys:
+            return []
+        marks = ','.join(['?'] * len(keys))
+        rows = self._t.execute(
+            "SELECT DISTINCT UPPER(TRIM(policy_client_no)) client_no "
+            "FROM delta.gold_db.rpt_c360_customer_policies_summary "
+            f"WHERE UPPER(TRIM(policy_client_no)) IN ({marks}) "
+            "AND UPPER(TRIM(policy_client_no)) NOT IN "
+            "(SELECT UPPER(TRIM(client_no)) FROM delta.gold_db.hfbi_customer_data "
+            " WHERE client_no IS NOT NULL)", tuple(keys))
+        found = [self._clean(r.get('client_no')) for r in rows]
+        found = [c for c in found if c]
+        if not found:
+            return []
+        policies = self._ins_policy_totals(found)
+        return [ins_reg.shape_client({'client_no': c}, policies=policies.get(c))
+                for c in found]
+
+    def _ins_top_client_nos(self, n: int) -> list[str]:
+        """Client numbers with the most premium in force, for the unsearched list.
+
+        Without this the list was the first N rows the engine returned, sorted
+        afterwards - so the biggest clients were usually not on it at all.
+        """
+        rows = self._t.execute(
+            "SELECT client_no, SUM(premium) p FROM ("
+            "  SELECT UPPER(TRIM(s.policy_client_no)) client_no, TRIM(s.product) product, "
+            "         TRIM(s.policy_start_date) sd, TRIM(s.policy_end_date) ed, "
+            "         MAX(s.policy_total_premium) premium "
+            "    FROM delta.gold_db.rpt_c360_customer_policies_summary s "
+            "   WHERE LOWER(TRIM(s.status)) = 'active' "
+            "   GROUP BY 1,2,3,4) x GROUP BY 1 ORDER BY 2 DESC LIMIT ?", (int(n),))
+        return [c for c in (self._clean(r.get('client_no')) for r in rows) if c]
+
     def search_insurance_clients(self, query: str, *, limit: int = 50,
                                  unbanked_only: bool = False) -> list[dict[str, Any]]:
         raw = (query or '').strip()
         fetch = min(int(limit) * 4, 400) if unbanked_only else int(limit)
         if raw:
+            words_sql, words = self._ins_words_sql('name', raw)
+            conds = ["UPPER(TRIM(client_no)) = ?", "TRIM(COALESCE(idno,'')) = ?"]
+            params: list[Any] = [raw.upper(), raw]
+            if words:
+                conds.insert(0, words_sql)
+                params = [*words, *params]
             rows = self._t.execute(
                 self._INS_SELECT +
-                "WHERE name IS NOT NULL AND (lower(TRIM(name)) LIKE ? "
-                "OR UPPER(TRIM(client_no)) = ? "
-                "OR TRIM(COALESCE(idno,'')) = ?) LIMIT ?",
-                (f'%{raw.lower()}%', raw.upper(), raw, fetch))
-        else:
-            rows = self._t.execute(self._INS_SELECT + "WHERE name IS NOT NULL LIMIT ?",
-                                   (fetch,))
-        out = self._ins_decorate(rows)
-        if raw:
+                f"WHERE name IS NOT NULL AND ({' OR '.join(conds)}) LIMIT ?",
+                (*params, fetch))
+            out = self._ins_decorate(rows)
+            # A client number that holds policies but is not on the register.
+            if not any((c['insurance'].get('client_no') or '').upper() == raw.upper()
+                       for c in out):
+                out.extend(self._ins_policy_only_clients([raw]))
             # Only searched, never listed wholesale: without a client_no there is no
             # stable way to page them.
             out.extend(self._receipt_only_clients(raw, max(10, int(limit) // 4)))
+        else:
+            top = self._ins_top_client_nos(fetch)
+            rows = []
+            if top:
+                marks = ','.join(['?'] * len(top))
+                rows = self._t.execute(
+                    self._INS_SELECT +
+                    f"WHERE name IS NOT NULL AND UPPER(TRIM(client_no)) IN ({marks})",
+                    tuple(top))
+            seen = {(self._clean(r.get('client_no')) or '').upper() for r in rows}
+            if len(rows) < fetch:
+                rows = list(rows) + [r for r in self._t.execute(
+                    self._INS_SELECT + "WHERE name IS NOT NULL LIMIT ?", (fetch,))
+                    if (self._clean(r.get('client_no')) or '').upper() not in seen]
+            out = self._ins_decorate(rows[:fetch])
+            out.extend(self._ins_policy_only_clients([c for c in top if c.upper() not in seen]))
         if unbanked_only:
             out = [c for c in out if not c['insurance']['bank_cust_id']]
         # Premium in force first (current relationships), then lifetime premium, so a
@@ -3542,6 +3629,9 @@ class TrinoWarehouse(WarehouseGateway):
                                (str(key).upper(),))
         if rows:
             return self._ins_decorate(rows)[0]
+        policy_only = self._ins_policy_only_clients([key])
+        if policy_only:
+            return policy_only[0]
         norm = self._sql_name_key('receipt_client')
         rrows = self._t.execute(
             f"SELECT MAX(TRIM(receipt_client)) name, count(*) n "

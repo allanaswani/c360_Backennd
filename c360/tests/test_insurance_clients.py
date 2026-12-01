@@ -100,6 +100,23 @@ class InsuranceClientApiTests(TestCase):
         self.assertTrue(row['insurance']['receipts_only'])
         self.assertEqual(row['insurance']['receipts'], 29)
 
+    def test_a_name_is_found_by_any_of_its_words_in_any_order(self):
+        """Most register names have three or more words; "first last" must still find
+        "first middle last", and the words may come in any order."""
+        for q in ('susan%20kariuki', 'kariuki%20susan', 'SUSAN%20%20KARIUKI'):
+            ids = {c['cust_id'] for c in self._list(f'?q={q}', **{'HTTP_X_C360_ADMIN': '1'})['results']}
+            self.assertIn('INS-SU356', ids, q)
+        ids = {c['cust_id'] for c in self._list('?q=kimani%20michael', **{'HTTP_X_C360_ADMIN': '1'})['results']}
+        self.assertIn('INS-MICHAELNJAUKIMANI', ids)
+
+    def test_trino_name_search_needs_every_word_not_the_whole_string(self):
+        from c360.warehouse.trino.trino_gateway import TrinoWarehouse
+        sql, params = TrinoWarehouse._ins_words_sql('name', '  kariuki,  Susan ')
+        self.assertEqual(params, ['%KARIUKI%', '%SUSAN%'])
+        self.assertEqual(sql.count('LIKE ?'), 2)
+        self.assertIn(' AND ', sql)
+        self.assertEqual(TrinoWarehouse._ins_words_sql('name', ' ,. '), ('', []))
+
     def test_receipt_only_clients_are_searchable_not_listable(self):
         """Without a client number there is no stable key to page them by, and the
         page must say so rather than appearing to show everything."""
