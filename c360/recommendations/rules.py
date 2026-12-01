@@ -25,9 +25,15 @@ class Candidate:
     # so they use the sentence itself; the model's reasons all open with the same
     # boilerplate and need the drivers pulled out (see ml/model.py::_explain).
     reason_short: str = ''
-    # The facts behind an activity-rule candidate (c360/activity.py), shown under the
-    # reason so an RM can check them before calling. Empty for every other producer.
+    # The facts behind a candidate - an activity rule's transactions (c360/activity.py)
+    # or the model's drivers (c360/ml/model_v2.py) - shown so an RM can check them.
     evidence: tuple = ()
+    # Model v2 only: how many times the bank-wide rate, the bank-wide rate itself, the
+    # product page on hfcb.co.ke and the horizon the chance refers to.
+    lift: float | None = None
+    base_rate: float | None = None
+    url: str = ''
+    horizon_days: int | None = None
 
 
 def _held_keys(holdings: dict) -> set[str]:

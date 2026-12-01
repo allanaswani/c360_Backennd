@@ -119,6 +119,10 @@ def _to_item(c: Candidate, *, eligible: bool | None) -> dict[str, Any]:
         'eligible': eligible,
         'evidence': list(c.evidence),
         'basis': 'activity' if str(c.rule_id).startswith('T') else ('model' if is_ml else 'holdings'),
+        'lift': c.lift,
+        'base_rate': c.base_rate,
+        'url': c.url or None,
+        'horizon_days': c.horizon_days,
     }
 
 
@@ -154,6 +158,9 @@ def _ml_candidates(gateway: WarehouseGateway, cust_id: str, *, limit: int) -> li
     model is trained (fresh checkout / mock mode) so the caller falls back to rules."""
     if not _ml_enabled():
         return None
+    v2 = _v2_candidates(gateway, [cust_id], limit=limit)
+    if v2 is not None:
+        return v2.get(_cid_key(cust_id), [])
     try:
         from ..ml.features import customer_feature_row
         from ..ml.model import load_model
@@ -216,8 +223,9 @@ def recommend_for_customer(
     activity, ml = activity_f.result(), ml_f.result()
     if ml:
         profile = profile_f.result()
+        eng = ml[0].rule_id
         return _result_from(_merge_activity(activity, ml, limit), profile,
-                            engine='ml.lgbm-v1+activity' if activity else 'ml.lgbm-v1')
+                            engine=f'{eng}+activity' if activity else eng)
 
     holdings = gateway.get_product_holdings(cust_id)
     value = gateway.get_relationship_value(cust_id)
@@ -435,12 +443,16 @@ def worklist_across_customers(
         except Exception:
             holdings_map = profiles_map = None
 
+    # Model v2 scores the whole roster from one batched feature build - the same code
+    # the single-customer page uses, so the worklist and the page agree.
+    v2_map = _v2_candidates(gateway, ids, limit=limit_per_customer) if _ml_enabled() else None
+
     rows: list[dict[str, Any]] = []
     for summary in roster:
         cid = summary['cust_id']
         if holdings_map is not None:
             result = _recommend_batched(gateway, summary, holdings_map.get(cid),
-                                        profiles_map.get(cid), limit=limit_per_customer)
+                                        profiles_map.get(cid), limit=limit_per_customer, v2_map=v2_map)
         else:
             result = recommend_for_customer(gateway, cid, limit=limit_per_customer)
         # Worklist surfaces withheld candidates too (clearly flagged), so RMs see
@@ -452,7 +464,7 @@ def worklist_across_customers(
     return rows
 
 
-def _recommend_batched(gateway, summary, holdings, profile, *, limit=1) -> RecommendationResult:
+def _recommend_batched(gateway, summary, holdings, profile, *, limit=1, v2_map=None) -> RecommendationResult:
     """Run the rules + gate from pre-fetched batch inputs (no per-customer queries).
     Rule B (behaviour) is skipped here — its transaction probe would defeat batching;
     Rules A (product gap) and C (peer benchmark) carry the worklist."""
@@ -462,9 +474,10 @@ def _recommend_batched(gateway, summary, holdings, profile, *, limit=1) -> Recom
     # Prefer the ML model here too — scored from the batch inputs (no extra queries).
     # An empty result (no confident pick) falls through to the rules, same as the
     # single-customer path, so the worklist never carries a forced weak recommendation.
-    ml = _ml_candidates_batched(gateway, summary, holdings, limit=limit)
+    ml = (v2_map.get(_cid_key(summary.get('cust_id')), []) if v2_map is not None
+          else _ml_candidates_batched(gateway, summary, holdings, limit=limit))
     if ml:
-        return _result_from(ml[:limit], profile, engine='ml.lgbm-v1')
+        return _result_from(ml[:limit], profile, engine=ml[0].rule_id)
 
     value = {'relationship_value': summary.get('value') or 0,
              'deposits': summary.get('deposits') or 0, 'loans': summary.get('loans') or 0}
@@ -509,3 +522,50 @@ def _ml_candidates_batched(gateway, summary, holdings, *, limit) -> list[Candida
     return [Candidate(product=p['product'], product_name=p['product_name'], domain=p['domain'],
                       reason=p['reason'], reason_short=p.get('reason_short', ''),
                       rule_id=p['rule_id'], base_score=p['score']) for p in picks]
+
+
+def _cid_key(cid) -> str:
+    """'1231158', 1231158 and '1231158.00' are the same customer."""
+    try:
+        return str(int(float(str(cid))))
+    except (TypeError, ValueError):
+        return str(cid)
+
+
+def _v2_candidates(gateway, cust_ids: list, *, limit: int) -> dict[str, list[Candidate]] | None:
+    """Model v2 picks per customer id, or None when v2 is not trained / not readable
+    (the caller then uses v1 or the rules). Features come from c360/ml/snapshot.py,
+    the same code that built the training rows."""
+    try:
+        from ..ml.model_v2 import load_model
+        from ..ml.snapshot import features_at
+    except Exception:
+        return None
+    model = load_model()
+    if model is None or not model.is_ready:
+        return None
+    ints = []
+    for c in cust_ids:
+        try:
+            ints.append(int(float(str(c))))
+        except ValueError:
+            continue
+    if not ints:
+        return {}
+    try:
+        rows = features_at(gateway, gateway.as_of_date(), ints)
+    except Exception:
+        import logging
+        logging.getLogger('c360').warning('model v2 features failed', exc_info=True)
+        return None
+    out: dict[str, list[Candidate]] = {}
+    for row in rows:
+        picks = model.recommend(row, limit=limit)
+        out[_cid_key(row['cust_id'])] = [
+            Candidate(product=p['product'], product_name=p['product_name'], domain=p['domain'],
+                      reason=p['reason'], reason_short=p.get('reason_short', ''),
+                      rule_id=p['rule_id'], base_score=p['score'], evidence=tuple(p.get('evidence') or ()),
+                      lift=p.get('lift'), base_rate=p.get('base_rate'), url=p.get('url') or '',
+                      horizon_days=p.get('horizon_days'))
+            for p in picks]
+    return out
