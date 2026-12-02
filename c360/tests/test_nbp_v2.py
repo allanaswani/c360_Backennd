@@ -111,3 +111,15 @@ class TrainAndScoreTests(SimpleTestCase):
                                  'metrics': {**fams['malipo_salary']['metrics'], 'lift_at_5pct': 1.1}}
         weak = model_v2.NBPModel({**m, 'families': fams}, self.model.boosters)
         self.assertNotIn('malipo_salary', weak.usable_families())
+
+
+class EmptyPanelNoteTests(SimpleTestCase):
+    """An empty panel says why, from the customer's own last transaction."""
+
+    def test_the_note_follows_the_customer_activity(self):
+        from c360.recommendations.engine import _empty_note
+        self.assertIsNone(_empty_note(None))
+        self.assertIn('No transaction on record', _empty_note(3650))
+        self.assertIn('No transaction for 2 years (800 days)', _empty_note(800))
+        self.assertIn('Last transaction 120 days ago', _empty_note(120))
+        self.assertIn('is active', _empty_note(5))

@@ -43,7 +43,11 @@ def _env(name: str, default: float) -> float:
 
 MIN_MODEL_LIFT = _env('C360_NBP_MIN_MODEL_LIFT', 2.0)
 MIN_MODEL_AUC = _env('C360_NBP_MIN_MODEL_AUC', 0.65)
-MIN_P = _env('C360_NBP_MIN_P', 0.01)
+#: Floor on the calibrated chance. Was 0.01, which sat above the top-5% hit rate of
+#: six of the seven usable models (base rates are 1 in 1,000 to 1 in 7,000), so only
+#: about 1 in 4 ACTIVE customers ever got a pick (sample of 1,490, 2026-12-02).
+#: At 1 in 333, with lift >= 3 kept, it is about 7 in 10.
+MIN_P = _env('C360_NBP_MIN_P', 0.003)
 MIN_LIFT = _env('C360_NBP_MIN_LIFT', 3.0)
 
 

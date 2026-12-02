@@ -48,6 +48,8 @@ class RecommendationResult:
     withheld: list[dict[str, Any]]    # computed but gate-blocked (preview)
     eligibility: dict[str, Any]
     engine_version: str = ENGINE_VERSION
+    #: Why nothing is suggested, in the customer's own facts; None when items exist.
+    empty_note: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -56,7 +58,29 @@ class RecommendationResult:
             'eligibility': self.eligibility,
             'items': self.items,
             'withheld': self.withheld,
+            'empty_note': self.empty_note,
         }
+
+
+def _empty_note(days_since_trx: float | None) -> str | None:
+    """Say why the panel is empty. 78% of deposit customers in a 1,490 sample had not
+    transacted for over a year (2026-12-02): for them the next step is reactivation,
+    not a product, and the panel should say that rather than look broken."""
+    if days_since_trx is None:
+        return None
+    d = int(days_since_trx)
+    if d >= 3650:
+        return ('No transaction on record for this customer. A product pitch is unlikely '
+                'to land; reactivating the relationship comes first.')
+    if d > 365:
+        return (f'No transaction for {d // 365} year{"s" if d >= 730 else ""} '
+                f'({d:,} days). A product pitch is unlikely to land; reactivating the '
+                'relationship comes first.')
+    if d > 90:
+        return (f'Last transaction {d} days ago. Customers this quiet rarely open a new '
+                'product; a check-in call comes before a pitch.')
+    return ('The customer is active, but no product stands out: no model pick reaches 3x '
+            'the bank-wide rate for similar customers, and no activity rule applies.')
 
 
 def _evaluate_gate(profile: dict | None) -> dict[str, Any]:
@@ -150,7 +174,8 @@ def _merge_activity(activity: list[Candidate], others: list[Candidate], limit: i
     return (picked + rest)[:limit]
 
 
-def _ml_candidates(gateway: WarehouseGateway, cust_id: str, *, limit: int) -> list[Candidate] | None:
+def _ml_candidates(gateway: WarehouseGateway, cust_id: str, *, limit: int,
+                   facts: dict | None = None) -> list[Candidate] | None:
     """Rank next-best products with the trained propensity model, if available.
 
     Returns rule-shaped ``Candidate``s (so the eligibility gate + output contract are
@@ -158,7 +183,7 @@ def _ml_candidates(gateway: WarehouseGateway, cust_id: str, *, limit: int) -> li
     model is trained (fresh checkout / mock mode) so the caller falls back to rules."""
     if not _ml_enabled():
         return None
-    v2 = _v2_candidates(gateway, [cust_id], limit=limit)
+    v2 = _v2_candidates(gateway, [cust_id], limit=limit, facts=facts)
     if v2 is not None:
         return v2.get(_cid_key(cust_id), [])
     try:
@@ -218,7 +243,8 @@ def recommend_for_customer(
     # raises; a failed profile read is None, as before.
     from ..services import parallel
     activity_f = parallel.submit(_activity_candidates, gateway, cust_id, customer)
-    ml_f = parallel.submit(_ml_candidates, gateway, cust_id, limit=limit)
+    v2_facts: dict = {}
+    ml_f = parallel.submit(_ml_candidates, gateway, cust_id, limit=limit, facts=v2_facts)
     profile_f = parallel.optional({'profile': (gateway.get_risk_profile, cust_id)})['profile']
     activity, ml = activity_f.result(), ml_f.result()
     if ml:
@@ -257,8 +283,12 @@ def recommend_for_customer(
 
     ranked = _merge_activity(activity, _dedupe_rank(candidates, value), limit)
     profile = profile_f.result()
-    return _result_from(ranked, profile,
-                        engine=f'{ENGINE_VERSION}+activity' if activity else ENGINE_VERSION)
+    result = _result_from(ranked, profile,
+                          engine=f'{ENGINE_VERSION}+activity' if activity else ENGINE_VERSION)
+    if not result.items and not result.withheld:
+        result.empty_note = _empty_note(
+            (v2_facts.get(_cid_key(cust_id)) or {}).get('days_since_trx'))
+    return result
 
 
 def _insurance_acquisition_result(ins: dict) -> RecommendationResult:
@@ -542,7 +572,8 @@ def _v2_enabled() -> bool:
 V2_TIMEOUT_S = 12.0
 
 
-def _v2_candidates(gateway, cust_ids: list, *, limit: int) -> dict[str, list[Candidate]] | None:
+def _v2_candidates(gateway, cust_ids: list, *, limit: int,
+                   facts: dict | None = None) -> dict[str, list[Candidate]] | None:
     """Model v2 picks per customer id, or None when v2 is off, not trained, too slow
     (V2_TIMEOUT_S) or failed - the caller then uses v1 or the rules. Features come from
     c360/ml/snapshot.py, the same code that built the training rows."""
@@ -580,6 +611,8 @@ def _v2_candidates(gateway, cust_ids: list, *, limit: int) -> dict[str, list[Can
         pool.shutdown(wait=False)
     out: dict[str, list[Candidate]] = {}
     for row in rows:
+        if facts is not None:
+            facts[_cid_key(row['cust_id'])] = {'days_since_trx': row.get('days_since_trx')}
         picks = model.recommend(row, limit=limit)
         out[_cid_key(row['cust_id'])] = [
             Candidate(product=p['product'], product_name=p['product_name'], domain=p['domain'],
