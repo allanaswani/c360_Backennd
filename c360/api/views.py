@@ -68,6 +68,10 @@ def _resolve_or_hide(gateway, scope, cust_id):
     return raw, None
 
 
+#: Longest the bootstrap call waits on any one warehouse read.
+META_WAIT_S = 4.0
+
+
 class MetaView(APIView):
     """Bootstrap payload — data mode, as-of date, presets, resolved scope.
     Stays open (the sign-in screen reads it before a session exists)."""
@@ -77,17 +81,28 @@ class MetaView(APIView):
     def get(self, request: Request):
         gateway = get_gateway()
         scope = resolve_scope(request)
-        # The date each source is current to. Deposits, loans and the transaction
-        # ledger load on different days, and the page says which is which.
+        # Every page's top bar waits on this call, so it must answer in seconds even
+        # when the warehouse is congested (2026-12-03: the nav links and the data pill
+        # vanished while freshness reads queued behind the overnight loads). Each
+        # warehouse read is time-boxed; a slow one is left out, never waited on.
+        from concurrent.futures import TimeoutError as _Timeout
+        from datetime import date as _date, timedelta as _td
+        from ..services.parallel import POOL
         fresh = getattr(gateway, 'source_freshness', None)
+        as_of_f = POOL.submit(gateway.as_of_date)
+        fresh_f = POOL.submit(fresh) if fresh else None
         try:
-            freshness = fresh() if fresh else None
-        except Exception:
+            as_of = as_of_f.result(timeout=META_WAIT_S)
+        except (_Timeout, Exception):
+            as_of = getattr(gateway, '_as_of', None) or (_date.today() - _td(days=1))
+        try:
+            freshness = fresh_f.result(timeout=META_WAIT_S) if fresh_f else None
+        except (_Timeout, Exception):
             freshness = None
         from .. import deployment
         return Response({
             'data_mode': data_mode(),
-            'as_of': gateway.as_of_date().isoformat(),
+            'as_of': as_of.isoformat(),
             'freshness': freshness,
             # Which code is answering: lets the portfolio's service probe (and anyone
             # with curl) see that a server is still running an old backend.
