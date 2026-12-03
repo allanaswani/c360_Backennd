@@ -123,3 +123,22 @@ class ClosedBusinessDayTests(SimpleTestCase):
         with self._today():
             gw = self._gw(dep_max=date(2026, 10, 31))
             self.assertEqual(gw.as_of_date(), date(2026, 10, 31))
+
+
+class BusyWarehouseTests(SimpleTestCase):
+    """A warehouse too busy to answer must not turn every endpoint into a 500."""
+
+    class _Busy:
+        def execute(self, sql, params=None):
+            raise RuntimeError('Query exceeded maximum time limit of 60.00s')
+
+    def test_first_read_falls_back_to_yesterday(self):
+        from datetime import date, timedelta
+        gw = TrinoWarehouse(self._Busy())
+        self.assertEqual(gw.as_of_date(), date.today() - timedelta(days=1))
+
+    def test_a_good_date_is_kept_when_a_refresh_fails(self):
+        from datetime import date
+        gw = TrinoWarehouse(self._Busy())
+        gw._as_of, gw._as_of_at = date(2026, 11, 28), 0.0     # expired cache
+        self.assertEqual(gw.as_of_date(), date(2026, 11, 28))

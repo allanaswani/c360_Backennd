@@ -254,12 +254,26 @@ class TrinoWarehouse(WarehouseGateway):
     # whatever date it booted on and silently drifts stale as the warehouse rolls
     # forward daily. Re-read on the same 30-min cadence as the whole-book memo.
     _ASOF_TTL_SECONDS = 1800
+    #: After a failed read, how long to keep the fallback before asking again.
+    _ASOF_RETRY_SECONDS = 60
 
     def as_of_date(self) -> date:
         now = time.monotonic()
         if self._as_of is not None and (now - self._as_of_at) < self._ASOF_TTL_SECONDS:
             return self._as_of
-        resolved = self._resolve_as_of()
+        try:
+            resolved = self._resolve_as_of()
+        except Exception:
+            # The warehouse was too busy to answer (on 2026-12-03 at 06:00 a one-row
+            # bank_parameters read hit Trino's 60s limit during the overnight loads).
+            # This date is read by almost every endpoint, so a failure here must not
+            # become a 500: keep the last good date and try again in a minute.
+            logger.warning('as-of date could not be read; using %s',
+                           self._as_of or 'yesterday', exc_info=True)
+            if self._as_of is None:
+                self._as_of = date.today() - timedelta(days=1)
+            self._as_of_at = now - self._ASOF_TTL_SECONDS + self._ASOF_RETRY_SECONDS
+            return self._as_of
         if resolved is not None:
             self._as_of = resolved
             self._as_of_at = now
