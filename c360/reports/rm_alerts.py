@@ -15,7 +15,7 @@ from django.conf import settings
 from django.contrib.auth.models import User
 
 from .. import alerts as rules
-from . import render
+from . import render, rm_birthdays
 
 logger = logging.getLogger(__name__)
 DEFAULT_LIST = Path(__file__).with_name('rm_alert_recipients.csv')
@@ -65,11 +65,20 @@ def recipients_by_code(path: str | Path | None = None) -> dict[str, list[str]]:
     return out
 
 
-def build(code: str, alerts: list[dict[str, Any]], *, as_of: str) -> dict[str, Any]:
-    """Subject, HTML and text for one RM's alerts (``alerts`` already in their book)."""
+def build(code: str, alerts: list[dict[str, Any]], *, as_of: str,
+          birthdays: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Subject, HTML and text for one RM's alerts (``alerts`` already in their book),
+    with their upcoming birthdays (rm_birthdays) at the end."""
+    birthdays = birthdays or []
     counts = {s['kind']: s['count'] for s in rules.summary(alerts)}
-    title = f'{len(alerts)} alert{"s" if len(alerts) != 1 else ""} in your book'
-    pre = ', '.join(f'{counts[k]} {label.lower()}' for k, label in rules.KINDS.items() if counts[k])
+    parts = []
+    if alerts:
+        parts.append(f'{len(alerts)} alert{"s" if len(alerts) != 1 else ""}')
+    if birthdays:
+        parts.append(f'{len(birthdays)} birthday{"s" if len(birthdays) != 1 else ""}')
+    title = ' and '.join(parts or ['Nothing new']) + ' in your book'
+    pre = ', '.join([f'{counts[k]} {label.lower()}' for k, label in rules.KINDS.items() if counts[k]]
+                    + ([f'{len(birthdays)} upcoming birthday{"s" if len(birthdays) != 1 else ""}'] if birthdays else []))
     blocks = [render.tiles([{'label': label, 'value': f'{counts[k]:,}',
                              'tone': 'bad' if k == 'arrears' and counts[k] else 'neutral'}
                             for k, label in rules.KINDS.items()])]
@@ -84,6 +93,9 @@ def build(code: str, alerts: list[dict[str, Any]], *, as_of: str) -> dict[str, A
         lines.append(f'{label} ({len(rows)})')
         lines += [f"  {a['date']}  {a['name'] or ''} ({a['cust_id']})  {a['title']}. {a['detail']}" for a in rows]
         lines.append('')
+    b_blocks, b_lines = rm_birthdays.section(birthdays)
+    blocks += b_blocks
+    lines += b_lines
     html = render.shell(title, pre, blocks, getattr(settings, 'C360_APP_URL', ''),
                         footer_note=f'Sales code {code}. Arrears are loans 1 to 7 days overdue on the {as_of} loan book; '
                                     'mobile loans are left out. Open My book in Customer 360 for every alert.',

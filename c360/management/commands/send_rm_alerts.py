@@ -13,13 +13,14 @@ from collections import defaultdict
 
 from django.core.management.base import BaseCommand, CommandError
 
-from c360.reports import mailer, rm_alerts
+from c360.reports import mailer, rm_alerts, rm_birthdays
 from c360.services import alerts as alerts_service
+from c360.services import birthdays as birthdays_service
 from c360.warehouse.factory import get_gateway
 
 
 class Command(BaseCommand):
-    help = 'Email each RM the new arrears, deposit falls and maturities in their book.'
+    help = 'Email each RM the new arrears, deposit falls, maturities and upcoming birthdays in their book.'
 
     def add_arguments(self, parser):
         parser.add_argument('--dry-run', action='store_true', help='Build every email and send nothing.')
@@ -65,15 +66,28 @@ class Command(BaseCommand):
         for a in payload['alerts']:
             if a.get('rm_code'):
                 by_code[str(a['rm_code'])].append(a)
+        # Upcoming birthdays ride on the same email. A failure there must not stop the
+        # alerts going out, so it is reported and the alerts are sent without them.
+        bdays = defaultdict(list)
+        try:
+            bpay, _ = birthdays_service.book_birthdays(get_gateway())
+            if bpay.get('available'):
+                for a in bpay['items']:
+                    if a.get('rm_code') and a['days_left'] <= rm_birthdays.EMAIL_DAYS:
+                        bdays[str(a['rm_code'])].append(a)
+            else:
+                self.stderr.write(f"birthdays left out: {bpay.get('detail')}")
+        except Exception as exc:                                      # noqa: BLE001
+            self.stderr.write(f'birthdays left out: {type(exc).__name__}: {str(exc)[:160]}')
         only = {c.strip() for c in options.get('code') or [] if c.strip()}
         people = rm_alerts.recipients_by_code()
         ready = sent = skipped = 0
         wrote = False
-        for code in sorted(by_code):
+        for code in sorted(set(by_code) | set(bdays)):
             if only and code not in only:
                 continue
             targets = options.get('to') or people.get(code) or []
-            msg = rm_alerts.build(code, by_code[code], as_of=payload['loan_as_of'])
+            msg = rm_alerts.build(code, by_code[code], as_of=payload['loan_as_of'], birthdays=bdays[code])
             if options.get('write_html') and not wrote:
                 with open(options['write_html'], 'w', encoding='utf-8') as fh:
                     fh.write(msg['html'])
@@ -82,7 +96,7 @@ class Command(BaseCommand):
                 skipped += 1
                 continue
             ready += 1
-            self.stdout.write(f"{code}: {len(by_code[code])} alert(s) -> {', '.join(targets)}")
+            self.stdout.write(f"{code}: {len(by_code[code])} alert(s), {len(bdays[code])} birthday(s) -> {', '.join(targets)}")
             if not options['dry_run'] and mailer.send(msg['subject'], msg['html'], msg['text'], to=targets):
                 sent += 1
         verb = 'would send' if options['dry_run'] else 'sent'

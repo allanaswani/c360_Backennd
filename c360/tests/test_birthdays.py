@@ -67,3 +67,25 @@ class BirthdayRuleTests(SimpleTestCase):
         self.assertFalse(out['whole_book'])
         self.assertEqual(svc.in_book(payload, None, 14)['total'], 3)
         self.assertEqual(svc.in_book({'available': False, 'detail': 'x'}, ['A1'], 7)['available'], False)
+
+
+class BirthdayEmailTests(SimpleTestCase):
+    bday = {'kind': 'family', 'cust_id': '9', 'name': 'JOHN', 'date': '2026-12-09', 'days_left': 2,
+            'turns': 41, 'relative_id': '1', 'relative_name': 'JANE', 'relationship': 'spouse'}
+
+    def test_birthdays_only_email(self):
+        from c360.reports import rm_alerts
+        msg = rm_alerts.build('CM1', [], as_of='2026-12-04', birthdays=[self.bday])
+        self.assertEqual(msg['subject'], 'Customer 360: 1 birthday in your book')
+        self.assertIn('JANE (spouse), customer 1 turns 41', msg['text'])
+        self.assertIn('2026-12-09 (in 2 days)', msg['html'])
+
+    def test_alerts_email_unchanged_without_birthdays(self):
+        from c360.reports import rm_alerts
+        alert = {'kind': 'maturity', 'cust_id': '5', 'name': 'A', 'date': '2026-12-10', 'amount': 100,
+                 'title': 'FD matures in 3 days', 'detail': 'x'}
+        msg = rm_alerts.build('CM1', [alert], as_of='2026-12-04')
+        self.assertEqual(msg['subject'], 'Customer 360: 1 alert in your book')
+        self.assertNotIn('Birthdays', msg['text'])
+        both = rm_alerts.build('CM1', [alert], as_of='2026-12-04', birthdays=[self.bday])
+        self.assertEqual(both['subject'], 'Customer 360: 1 alert and 1 birthday in your book')
