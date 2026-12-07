@@ -45,6 +45,7 @@ from ... import property_register as prop_reg
 from ... import lending as lending_shape
 from ... import repayment as repayment_shape
 from ... import alerts as alerts_shape
+from ... import birthdays as birthdays_shape
 from ... import digital_loans as digital_shape
 from ... import retention as retention_derive
 from ... import relationships as rel_shape
@@ -5227,6 +5228,78 @@ class TrinoWarehouse(WarehouseGateway):
                     rm[str(r['id'])] = {'code': code, 'name': self._officer_name(r.get('created_emp_name'))}
         return {'loan_as_of': L.isoformat(), 'deposit_as_of': A.isoformat(),
                 'arrears': arrears, 'drops': drops, 'maturities': mat, 'rm': rm}
+
+    # --- Upcoming birthdays: customers and relatives who are customers (c360/birthdays.py) ---
+    def get_birthday_feed(self, today):
+        """Book-wide: every individual customer whose birthday falls in the next
+        ``birthdays.WINDOW_DAYS`` days, and every family link (gold_db.relationship)
+        whose relative has one, each book customer stamped with their current RM by
+        the alerts rule. Staff customers are dropped on both sides of a link."""
+        days = birthdays_shape.WINDOW_DAYS
+        mds = ','.join(f"'{m}'" for m in birthdays_shape.window_month_days(today, days))
+        who = ("CAST(customer_id AS BIGINT) cid, full_name, customer_segment, account_branch_name, "
+               "employer, fk_bankemployeeid, created_emp_id, created_emp_name, cust_type, "
+               "CAST(date_of_birth AS varchar) dob")
+        rows = self._t.execute(f"""
+            SELECT {who} FROM delta.gold_db.dim_customer
+            WHERE substr(CAST(date_of_birth AS varchar), 6, 5) IN ({mds})
+              AND CAST(date_of_birth AS varchar) BETWEEN '{birthdays_shape.EARLIEST_BIRTH_YEAR}-01-01'
+                                                     AND '{today.isoformat()}'
+              AND COALESCE(customer_segment, '') <> 'INTERNAL ACCOUNTS'""")
+
+        def staff(r):
+            return is_staff_from_fields(employer=r.get('employer'), segment=r.get('customer_segment'),
+                                        bank_employee_id=r.get('fk_bankemployeeid'))
+
+        def ident(r):
+            return {'cust_id': str(r['cid']), 'name': self._clean(r.get('full_name')),
+                    'segment': self._seg_label(r.get('customer_segment')),
+                    'branch': self._clean(r.get('account_branch_name'))}
+
+        born = {str(r['cid']): r for r in rows
+                if self._is_individual(r.get('cust_type')) and not staff(r)}
+        families = ','.join(f"'{t}'" for t in birthdays_shape.FAMILY_LINKS)
+        links = self._t.execute(f"""
+            SELECT CAST(fkcust_has_as_firs AS BIGINT) a, CAST(fkcust_has_as_seco AS BIGINT) b,
+                   UPPER(TRIM(fk_relationshiptyp)) t
+            FROM delta.gold_db.relationship
+            WHERE UPPER(TRIM(fk_relationshiptyp)) IN ({families})
+              AND (expiry_date IS NULL
+                   OR substr(CAST(expiry_date AS varchar), 1, 10) < '1900-01-01'
+                   OR substr(CAST(expiry_date AS varchar), 1, 10) >= '{today.isoformat()}')""")
+        pairs = []                                   # (book customer, relative with a birthday, link)
+        for r in links:
+            a, b = str(r.get('a')), str(r.get('b'))
+            if a in born:
+                pairs.append((b, a, r.get('t')))
+            if b in born:
+                pairs.append((a, b, r.get('t')))
+        # The book side of a link need not have a birthday itself, so read it separately.
+        book = {cid: r for cid, r in born.items()}
+        need = list(dict.fromkeys(p[0] for p in pairs if p[0] not in book))
+        for i in range(0, len(need), 1000):
+            chunk = ','.join(str(int(c)) for c in need[i:i + 1000])
+            for r in self._t.execute(f"SELECT {who} FROM delta.gold_db.dim_customer WHERE customer_id IN ({chunk})"):
+                book[str(r['cid'])] = r
+        relatives = []
+        for cust, rel, link in pairs:
+            r = book.get(cust)
+            if r is None or staff(r):
+                continue
+            relatives.append({**ident(r), 'relative_id': rel,
+                              'relative_name': self._clean(born[rel].get('full_name')),
+                              'relative_dob': born[rel].get('dob'), 'link': link})
+        customers = [{**ident(r), 'dob': r.get('dob')} for r in born.values()]
+        ids = list(dict.fromkeys([c['cust_id'] for c in customers] + [r['cust_id'] for r in relatives]))
+        rm = self._current_rm_chunked(ids)
+        for cid in ids:                              # else the account-opening officer, as the alerts do
+            if (rm.get(cid) or {}).get('code'):
+                continue
+            r = book.get(cid) or {}
+            code = self._officer_id(r.get('created_emp_id'))
+            if code:
+                rm[cid] = {'code': code, 'name': self._officer_name(r.get('created_emp_name'))}
+        return {'customers': customers, 'relatives': relatives, 'rm': rm}
 
     def _current_rm_chunked(self, ids, size: int = 2000):
         out = {}

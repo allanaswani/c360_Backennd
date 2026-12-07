@@ -25,6 +25,8 @@ from ..services.hfcb import build_hfcb_domain
 from ..services.overview import build_customer_overview
 from ..services.portfolio import build_portfolio_overview
 from ..services import alerts as alerts_service
+from ..services import birthdays as birthdays_service
+from .. import birthdays as birthdays_rules
 from ..services import (portfolio_cache, tabcache, property_clients as pc_service,
                         insurance_clients as ic_service)
 from .. import property_register as prop_reg
@@ -622,6 +624,32 @@ class AlertsView(APIView):
             return Response({'available': False,
                              'detail': 'The loan and deposit books could not be read just now. Try again shortly.'})
         return Response({**alerts_service.in_book(payload, codes), 'cache': cache_meta})
+
+
+class BirthdaysView(APIView):
+    """Upcoming birthdays in the caller's own book: customers, and relatives who are
+    themselves customers (gold_db.relationship). Same lens as the alerts. ?days=1..14,
+    default 14. Read book-wide once an hour; see c360/birthdays.py."""
+
+    def get(self, request: Request):
+        scope = resolve_scope(request)
+        sales_code = _acting_sales_code(request)
+        whole = scope.can_view_portfolio() and not sales_code
+        if not whole and not sales_code:
+            return Response({'available': False,
+                             'detail': 'No sales code on your profile yet. Ask an admin to set one so your birthdays can load.'})
+        codes = None if whole else [c.strip() for c in sales_code.split(',') if c.strip()]
+        try:
+            days = max(0, min(birthdays_rules.WINDOW_DAYS, int(request.query_params.get('days', birthdays_rules.WINDOW_DAYS))))
+        except (TypeError, ValueError):
+            days = birthdays_rules.WINDOW_DAYS
+        try:
+            payload, cache_meta = birthdays_service.book_birthdays(get_gateway())
+        except Exception:                                   # noqa: BLE001
+            logger.warning('birthdays feed failed', exc_info=True)
+            return Response({'available': False,
+                             'detail': 'Customer birthdays could not be read just now. Try again shortly.'})
+        return Response({**birthdays_service.in_book(payload, codes, days), 'cache': cache_meta})
 
 
 def _acting_sales_code(request) -> str | None:

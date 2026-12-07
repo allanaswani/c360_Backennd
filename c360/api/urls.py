@@ -48,6 +48,7 @@ urlpatterns = [
     path('portfolio/activity-prospects/', views.ActivityProspectsView.as_view(), name='activity-prospects'),
     path('portfolio/maturities/', views.MaturitiesView.as_view(), name='maturities'),
     path('alerts/', views.AlertsView.as_view(), name='alerts'),
+    path('birthdays/', views.BirthdaysView.as_view(), name='birthdays'),
     # --- an RM's own book (or whole book for management) roll-up ---
     path('book/', views.BookSummaryView.as_view(), name='book-summary'),
     # --- admin: live-warehouse data health ---

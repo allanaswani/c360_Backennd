@@ -313,6 +313,11 @@ class WarehouseGateway(abc.ABC):
         """Book-wide rows for the RM alerts (c360/alerts.py); None when not wired."""
         return None
 
+    def get_birthday_feed(self, today) -> dict[str, Any] | None:
+        """Book-wide upcoming birthdays, customers and their customer relatives
+        (c360/birthdays.py); None when not wired."""
+        return None
+
     def get_timeline(self, cust_id) -> dict[str, Any] | None:
         """The relationship over time (c360/timeline.py)."""
         return None
